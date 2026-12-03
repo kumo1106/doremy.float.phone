@@ -296,13 +296,21 @@ export function ChatMessageList({ onCloseApp, onOpenHistorySearch, activeSession
                                 && (!keyword || (mascotSettings.nickname || "AI助手").toLowerCase().includes(keyword));
                             const regularItems = [...sessions]
                             .filter(s => {
-                                if (!(s.isGroup || contactIds.has(s.contactId))) return false;
+                                // 群聊直接通过；私聊需解析角色 ID 后再判断是否在好友列表
+                                if (s.isGroup) {
+                                    // 群聊筛选逻辑保持不变
+                                } else {
+                                    const characterId = s.characterId || s.contactId;
+                                    if (!contactIds.has(characterId)) return false;
+                                }
                                 if (!hasSessionListContent(s.id)) return false;
                                 if (listTab === "private" && s.isGroup) return false;
                                 if (listTab === "group" && !s.isGroup) return false;
                                 if (!keyword) return true;
                                 if (s.isGroup) return (s.groupName || "群聊").toLowerCase().includes(keyword);
-                                const name = s.alias || allChars.find(c => c.id === s.contactId)?.name || "";
+                                // 私聊搜索：用解析后的角色 ID 查名字
+                                const characterId = s.characterId || s.contactId;
+                                const name = s.alias || allChars.find(c => c.id === characterId)?.name || "";
                                 return name.toLowerCase().includes(keyword);
                             })
                             .sort((a, b) => {
@@ -758,7 +766,9 @@ function ContactPicker({ onClose, onSelect }: { onClose: () => void; onSelect: (
 
 function SessionItem({ session, onSelect, isPinned }: { session: ChatSession, onSelect: () => void, isPinned?: boolean }) {
     const chars = loadCharacters();
-    const character = chars.find(c => c.id === session.contactId);
+    // 私聊用解析后的角色 ID 查角色；群聊 contactId 不是角色 ID
+    const characterId = !session.isGroup ? (session.characterId || session.contactId) : null;
+    const character = characterId ? chars.find(c => c.id === characterId) : undefined;
     const lastVisibleMessage = getLastVisibleSessionMessage(session.id);
     const lastOfflineTurn = getLastChatOfflineTurn(session.id);
     // 线下记录比线上消息新时（含只在线下聊过的会话），列表展示线下摘要
