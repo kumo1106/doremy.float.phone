@@ -1240,6 +1240,22 @@ export function formatRichMediaForHistory(msg: ChatMessage, userName: string, ch
                 body: d?.xiaohongshuBody,
                 description: d?.xiaohongshuDescription,
             });
+        case "xhs_note_share": {
+            const note = d?.xhsNote;
+            if (!note) return `[用户分享了一条小红书链接:${d?.xhsNoteUrl || msg.content}]`;
+            const lines = [
+                `【用户分享了一条小红书${note.noteType === "video" ? "视频" : "笔记"}】`,
+                `标题：${note.title}`,
+                `作者：${note.author}`,
+            ];
+            if (note.desc?.trim()) lines.push(`正文：${note.desc.trim()}`);
+            lines.push(`配图 ${note.imageCount} 张，点赞 ${note.likedCount}，评论 ${note.commentCount}，收藏 ${note.collectedCount}`);
+            if (note.comments?.length) {
+                lines.push(`热门评论：${note.comments.slice(0, 3).map(c => `${c.user}：${c.content}`).join("；")}`);
+            }
+            lines.push(`原链接：${note.url}`);
+            return lines.join("\n");
+        }
         case "accept_red_packet":
             if (isGroup && d?.claimer && d?.owner) return `[${d.claimer}领取了${d.owner}的红包]`;
             return "[领取红包]";

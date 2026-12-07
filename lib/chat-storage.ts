@@ -149,6 +149,7 @@ export type ChatMessage = {
         | "payment_request" | "accept_payment_request" | "decline_payment_request"
         | "music" | "music_share" | "music_notify" | "music_not_found"
         | "xiaohongshu_note_share"
+        | "xhs_note_share"
         | "gift"
         | "contact_card"
         | "app_card"
@@ -252,6 +253,30 @@ export type ChatMessage = {
         xiaohongshuImageAssetId?: string;
         xiaohongshuCoverIcon?: string;
         xiaohongshuTone?: string;
+        /** 用户发送的小红书链接（xhs_note_share 消息） */
+        xhsNoteUrl?: string;
+        /** 抓取到的结构化笔记数据 */
+        xhsNote?: {
+            title: string;
+            author: string;
+            desc: string;
+            images: string[];
+            imageCount: number;
+            likedCount: number;
+            commentCount: number;
+            collectedCount: number;
+            comments: Array<{ user: string; content: string; ipLocation?: string }>;
+            noteType: "post" | "video";
+            url: string;
+        };
+        /** 抓取失败原因（渲染失败态卡片） */
+        xhsNoteError?: string;
+        /** 是否仍在加载（骨架屏） */
+        xhsNoteLoading?: boolean;
+        /** 骨架屏加载进度文案 */
+        xhsNoteLoadingLabel?: string;
+        /** 是否可重试 */
+        xhsNoteRetry?: boolean;
         callDuration?: string;    // 通话时长（如 05:23）
         /** 用户手动标记的「通话开头」(右键菜单)。老通话留痕丢失时用它圈定区间起点。 */
         callStartMarker?: boolean;
@@ -617,6 +642,7 @@ const MEDIA_PREVIEW_MAP: Record<string, string> = {
     music: "[音乐]",
     music_share: "[音乐分享]",
     xiaohongshu_note_share: "[小红书分享]",
+    xhs_note_share: "[小红书笔记]",
     app_card: "[应用卡片]",
     tool_notice: "[执行动作]",
     system_instruction: "[系统指令]",

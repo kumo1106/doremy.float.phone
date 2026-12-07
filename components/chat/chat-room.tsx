@@ -16,6 +16,7 @@ import { filterDuplicateFocusDirectiveParts } from "@/lib/focus-directive-dedupe
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
 import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
+import { findXiaohongshuUrl, fetchXhsNote, fetchXhsImagesAsDataUrls, formatXhsNoteForPrompt, type XhsNoteData } from "@/lib/xhs-chat-client";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal, FileInputModal } from "./rich-input-modals";
 import { EmojiPanel, StickerPanel } from "./emoji-panel";
@@ -3947,7 +3948,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
         return staysAsleep;
     };
 
-    const triggerAIResponse = async () => {
+    const triggerAIResponse = async (extra?: { attachedImages?: string[] }) => {
         // 手动点击生成/自动续写时，如果最后一条是角色消息，视为明确唤醒指令。
         // 普通发送消息仍由 shouldSuppressLifeSleepReply 按 5–10 条未回复消息累计判断。
         const newestBeforeGenerate = loadChatMessages(session.id);
@@ -4173,6 +4174,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                 const result = await generateChatCompletion(session, latestMessages, {
                     appTags: theaterMode ? ["chat"] : ["chat", "text"],
                     signal: generationRun.controller.signal,
+                    attachedImages: extra?.attachedImages,
                 }, {
                     onReasoning: (t) => { pendingReasoning = t; },
                     onStreamDelta: (delta) => {
@@ -4373,6 +4375,42 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
         return () => window.removeEventListener(CHAT_REQUEST_REPLY_EVENT, handleCustomAppReplyRequest);
     }, [session.contactId, session.id, session.isGroup, syncMessagesFromStorage, triggerAIResponse]);
 
+    // 小红书预览卡「重试」：重新抓取笔记数据并刷新该条消息
+    useEffect(() => {
+        const handler = (event: Event) => {
+            const detail = (event as CustomEvent<{ messageId?: string; url?: string }>).detail;
+            const messageId = detail?.messageId;
+            const url = detail?.url;
+            if (!messageId || !url) return;
+            const patch = (mediaData: ChatMessage["mediaData"]) => {
+                const latest = loadChatMessages(session.id).find(m => m.id === messageId);
+                if (!latest) return;
+                const nextMediaData = { ...latest.mediaData, ...mediaData };
+                updateMessageMediaData(messageId, nextMediaData);
+                setMessages(prev => prev.map(m => m.id === messageId ? { ...m, mediaData: nextMediaData } : m));
+            };
+            patch({ xhsNoteLoading: true, xhsNoteLoadingLabel: "正在重新读取笔记…", xhsNoteError: undefined });
+            void (async () => {
+                try {
+                    const note = await fetchXhsNote(url);
+                    patch({ xhsNoteLoading: true, xhsNoteLoadingLabel: `正在加载图片 0/${note.imageCount || 0}…`, xhsNote: note });
+                    await fetchXhsImagesAsDataUrls(note.images.slice(0, 9), (done, total) => {
+                        patch({ xhsNoteLoading: true, xhsNoteLoadingLabel: `正在加载图片 ${done}/${total}…`, xhsNote: note });
+                    });
+                    patch({ xhsNoteLoading: false, xhsNote: note, xhsNoteRetry: false, xhsNoteError: undefined });
+                    // 同步更新消息正文，让后续 prompt 也能读到笔记文字
+                    const noteText = formatXhsNoteForPrompt(note);
+                    editChatMessage(messageId, noteText);
+                    setMessages(prev => prev.map(m => m.id === messageId ? { ...m, content: noteText } : m));
+                } catch (err) {
+                    patch({ xhsNoteLoading: false, xhsNoteError: err instanceof Error ? err.message : String(err), xhsNoteRetry: true });
+                }
+            })();
+        };
+        window.addEventListener("xhs-note-retry", handler);
+        return () => window.removeEventListener("xhs-note-retry", handler);
+    }, [session.id]);
+
     // 围观群/被禁言时用户不能发言
     useEffect(() => {
         if (!isActive || session.isGroup || !character) return;
@@ -4414,6 +4452,117 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
         if (!ensureGroupSpeakPermission()) return false;
         const trimmed = text.trim();
         if (!trimmed) return false;
+
+        // ── 小红书链接拦截：发链接 → 抓取笔记 → 预览卡 + AI 读图 ──
+        // 检测到小红书链接时，先落一条 loading 卡片消息，再异步抓取。
+        // 抓取完成后把卡片更新为 ready，并把图片 dataURL 与结构化文本
+        // 注入到本轮 AI 请求（走现有 attachedImages + enableImageRecognition 管线）。
+        const xhsUrl = findXiaohongshuUrl(trimmed);
+        if (xhsUrl && !session.isGroup) {
+            const loadingMsg = pushChatMessage({
+                sessionId: session.id,
+                role: "user",
+                content: trimmed,
+                mediaType: "xhs_note_share",
+                mediaData: {
+                    xhsNoteUrl: xhsUrl,
+                    xhsNoteLoading: true,
+                    xhsNoteLoadingLabel: "正在读取笔记…",
+                    xhsNoteRetry: true,
+                },
+            });
+            setMessages(prev => [...prev, loadingMsg]);
+
+            let attachedImages: string[] = [];
+            let noteText = "";
+            let noteData: XhsNoteData | null = null;
+            let failed = false;
+
+            const finishCard = (updated: ChatMessage) => {
+                // 用已确认签名的两个原子接口落库：content 走 editChatMessage，
+                // mediaData 走 updateMessageMediaData（避免依赖整体 update 的字段覆盖语义）
+                if (updated.content !== loadingMsg.content) {
+                    editChatMessage(updated.id, updated.content);
+                }
+                updateMessageMediaData(updated.id, updated.mediaData);
+                setMessages(prev => prev.map(m => m.id === updated.id ? updated : m));
+            };
+
+            void (async () => {
+                try {
+                    noteData = await fetchXhsNote(xhsUrl);
+                    noteText = formatXhsNoteForPrompt(noteData);
+                    // 抓到了笔记 → 更新卡片为 ready（先给标题正文，图片随后到）
+                    finishCard({
+                        ...loadingMsg,
+                        mediaData: {
+                            ...loadingMsg.mediaData,
+                            xhsNoteLoading: true,
+                            xhsNoteLoadingLabel: `正在加载图片 0/${noteData.imageCount || 0}…`,
+                            xhsNote: noteData,
+                        },
+                    });
+                    const imageResults = await fetchXhsImagesAsDataUrls(
+                        noteData.images.slice(0, 9),
+                        (done, total) => {
+                            finishCard({
+                                ...loadingMsg,
+                                mediaData: {
+                                    ...loadingMsg.mediaData,
+                                    xhsNoteLoading: true,
+                                    xhsNoteLoadingLabel: `正在加载图片 ${done}/${total}…`,
+                                    xhsNote: noteData,
+                                },
+                            });
+                        },
+                    );
+                    attachedImages = imageResults.map(r => r.dataUrl);
+                    // content 带上结构化笔记文本：LLM 组装时历史消息正文取自 content，
+                    // 这样角色能读到标题/正文/评论（图片另走 attachedImages 注入）。
+                    finishCard({
+                        ...loadingMsg,
+                        content: noteText,
+                        mediaData: {
+                            ...loadingMsg.mediaData,
+                            xhsNoteLoading: false,
+                            xhsNote: noteData,
+                            xhsNoteRetry: false,
+                        },
+                    });
+                } catch (err) {
+                    failed = true;
+                    finishCard({
+                        ...loadingMsg,
+                        mediaData: {
+                            ...loadingMsg.mediaData,
+                            xhsNoteLoading: false,
+                            xhsNoteError: err instanceof Error ? err.message : String(err),
+                            xhsNoteRetry: true,
+                        },
+                    });
+                }
+            })();
+
+            // 触发 AI 回复时把图片带过去（笔记文字已随消息 content 进提示词）
+            const triggerWithXhs = () => {
+                void triggerAIResponse({ attachedImages });
+            };
+            // 等待抓取完成再触发回复（避免 AI 只看到链接字符串）
+            const waitAndTrigger = async () => {
+                // 抓取上限约 25 秒；超时也触发（AI 至少能看到链接）
+                const deadline = Date.now() + 25000;
+                while (Date.now() < deadline) {
+                    if (failed || attachedImages.length > 0 || noteText) break;
+                    await new Promise(r => setTimeout(r, 300));
+                }
+                triggerWithXhs();
+            };
+            if (options?.autoReply) {
+                void waitAndTrigger();
+            }
+            setPendingGenerate(true);
+            return true;
+        }
 
         // A newer user turn wins over unfinished foreground, offline, or background
         // replies. The follow-up service owns a separate task registry, so cancelling

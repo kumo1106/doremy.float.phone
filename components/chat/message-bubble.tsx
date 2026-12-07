@@ -23,6 +23,7 @@ import remarkBreaks from "remark-breaks";
 import { createPortal } from "react-dom";
 import { Blocks, Maximize2, ReceiptText } from "lucide-react";
 import { SharedVideoLinkCard, isShortVideoShareUrl } from "@/components/chat/shared-video-link-card";
+import { XhsNoteShareBubble } from "@/components/chat/xhs-note-share-bubble";
 import { retryChatGeneratedImage } from "@/lib/generated-image-retry";
 import { hasCharacterReferenceImage } from "@/lib/image-generation-service";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
@@ -124,6 +125,15 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
             return <MediaFileBubble msg={msg} onUpdate={onUpdate} characterId={characterId} />;
         case "xiaohongshu_note_share":
             return <XiaohongshuShareBubble msg={msg} />;
+        case "xhs_note_share":
+            return <XhsNoteShareBubble
+                url={msg.mediaData?.xhsNoteUrl || ""}
+                note={msg.mediaData?.xhsNote}
+                error={msg.mediaData?.xhsNoteError}
+                loading={msg.mediaData?.xhsNoteLoading}
+                loadingLabel={msg.mediaData?.xhsNoteLoadingLabel}
+                onRetry={msg.mediaData?.xhsNoteRetry ? () => window.dispatchEvent(new CustomEvent("xhs-note-retry", { detail: { messageId: msg.id, url: msg.mediaData?.xhsNoteUrl } })) : undefined}
+            />;
         case "audio":
             return <VoiceMessageBubble msg={msg} characterId={characterId} onUpdate={onUpdate} defaultTranslationExpanded={defaultTranslationExpanded} />;
         case "meeting_invite":
