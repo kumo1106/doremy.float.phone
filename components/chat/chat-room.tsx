@@ -4490,20 +4490,22 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
 
             void (async () => {
                 try {
-                    noteData = await fetchXhsNote(xhsUrl);
-                    noteText = formatXhsNoteForPrompt(noteData);
+                    // 用局部常量持有：异步回调里引用外层 let 变量会被 TS 判为可能为 null
+                    const note = await fetchXhsNote(xhsUrl);
+                    noteData = note;
+                    noteText = formatXhsNoteForPrompt(note);
                     // 抓到了笔记 → 更新卡片为 ready（先给标题正文，图片随后到）
                     finishCard({
                         ...loadingMsg,
                         mediaData: {
                             ...loadingMsg.mediaData,
                             xhsNoteLoading: true,
-                            xhsNoteLoadingLabel: `正在加载图片 0/${noteData.imageCount || 0}…`,
-                            xhsNote: noteData,
+                            xhsNoteLoadingLabel: `正在加载图片 0/${note.imageCount || 0}…`,
+                            xhsNote: note,
                         },
                     });
                     const imageResults = await fetchXhsImagesAsDataUrls(
-                        noteData.images.slice(0, 9),
+                        note.images.slice(0, 9),
                         (done, total) => {
                             finishCard({
                                 ...loadingMsg,
@@ -4511,7 +4513,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                                     ...loadingMsg.mediaData,
                                     xhsNoteLoading: true,
                                     xhsNoteLoadingLabel: `正在加载图片 ${done}/${total}…`,
-                                    xhsNote: noteData,
+                                    xhsNote: note,
                                 },
                             });
                         },
@@ -4525,7 +4527,7 @@ export function ChatRoom({ session, onBack, onDeleted, isActive = true }: ChatRo
                         mediaData: {
                             ...loadingMsg.mediaData,
                             xhsNoteLoading: false,
-                            xhsNote: noteData,
+                            xhsNote: note,
                             xhsNoteRetry: false,
                         },
                     });

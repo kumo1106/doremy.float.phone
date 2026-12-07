@@ -154,7 +154,9 @@ function extractImages(note: Record<string, unknown>): string[] {
     for (const item of imageList) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        const url = toText(rec.urlDefault ?? rec.url ?? rec.originalUrl ?? rec.infoList?.[0]?.url);
+        const infoList = Array.isArray(rec.infoList) ? rec.infoList : [];
+        const firstInfo = infoList[0] && typeof infoList[0] === "object" ? infoList[0] as Record<string, unknown> : {};
+        const url = toText(rec.urlDefault ?? rec.url ?? rec.originalUrl ?? firstInfo.url);
         if (url && /^https?:\/\//i.test(normalizeImageUrl(url))) {
             const normalized = normalizeImageUrl(url);
             if (!out.includes(normalized)) out.push(normalized);
@@ -177,8 +179,9 @@ function extractComments(state: Record<string, unknown>, noteId: string): XhsCom
     for (const item of comments) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        const user = toText(rec.userInfo?.nickname ?? rec.nickname ?? rec.userName ?? "用户");
-        const content = toText(rec.content ?? rec.text ?? "");
+        const userInfo = rec.userInfo && typeof rec.userInfo === "object" ? rec.userInfo as Record<string, unknown> : {};
+        const user = toText(userInfo.nickname ?? rec.nickname ?? rec.userName) || "用户";
+        const content = toText(rec.content ?? rec.text);
         if (!content.trim()) continue;
         out.push({
             user,
@@ -218,15 +221,15 @@ export async function resolveXhsNote(rawUrl: string): Promise<XhsNoteData> {
         throw new Error("笔记数据为空（笔记可能已删除或需要登录）");
     }
 
-    const title = toText(pick(note, ["title"]) ?? note.title ?? "");
-    const author = toText(pick(note, ["user.nickname", "author.nickname"]) ?? note.user?.nickname ?? note.author?.nickname ?? "");
-    const desc = toText(pick(note, ["desc", "content"]) ?? note.desc ?? note.content ?? "");
-    const noteType: "post" | "video" = toText(note.type ?? note.noteType ?? "") === "video" ? "video" : "post";
+    const title = toText(pick(note, ["title"]));
+    const author = toText(pick(note, ["user.nickname", "author.nickname"]));
+    const desc = toText(pick(note, ["desc", "content"]));
+    const noteType: "post" | "video" = toText(pick(note, ["type", "noteType"])) === "video" ? "video" : "post";
     const images = extractImages(note);
-    const likedCount = toNum(pick(note, ["interactInfo.likedCount", "likedCount"]) ?? note.interactInfo?.likedCount);
-    const commentCount = toNum(pick(note, ["interactInfo.commentCount", "commentCount"]) ?? note.interactInfo?.commentCount);
-    const collectedCount = toNum(pick(note, ["interactInfo.collectedCount", "collectedCount"]) ?? note.interactInfo?.collectedCount);
-    const comments = extractComments(state, toText(note.noteId ?? note.id ?? ""));
+    const likedCount = toNum(pick(note, ["interactInfo.likedCount", "likedCount"]));
+    const commentCount = toNum(pick(note, ["interactInfo.commentCount", "commentCount"]));
+    const collectedCount = toNum(pick(note, ["interactInfo.collectedCount", "collectedCount"]));
+    const comments = extractComments(state, toText(pick(note, ["noteId", "id"])));
 
     return {
         title: title || "无标题",

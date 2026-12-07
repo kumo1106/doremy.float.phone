@@ -7,11 +7,6 @@ import { useEffect, useRef, useState } from "react";
  * 状态机：loading（骨架屏）→ ready（真实卡片）/ error（抓取失败降级）。
  * 骨架屏与真实卡片同尺寸，加载期间显示脉动占位 + 进度文字。
  */
-type XhsPreviewState =
-    | { kind: "loading"; message: string }
-    | { kind: "error"; message: string }
-    | { kind: "ready" };
-
 type XhsNote = {
     title: string;
     author: string;
