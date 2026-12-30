@@ -67,6 +67,16 @@ export type XiaohongshuUserProfile = {
   coverImageAssetId?: string;
 };
 
+export type XiaohongshuNpcDossier = {
+  id: string;
+  nickname: string;
+  realName: string;
+  phone: string;
+  idNumber: string;
+  trouble: string;
+  createdAt: string;
+};
+
 export type XiaohongshuSettings = {
   bilingualTranslationEnabled: boolean;
   collapseBilingualTranslation: boolean;
@@ -77,6 +87,7 @@ export type XiaohongshuSettings = {
   npcCommentReplyPrompt: string;
   npcMoreCommentsPrompt: string;
   npcDmReplyPrompt: string;
+  npcDossierEnabled: boolean;
   participantCharacterIds: string[];
   sendToCharacterProbability: number;
 };
@@ -141,6 +152,7 @@ export type XiaohongshuState = {
   notifications: XiaohongshuNotification[];
   userInteractions: XiaohongshuUserInteractions;
   socialGraph: XiaohongshuSocialGraph;
+  npcDossiers: XiaohongshuNpcDossier[];
   updatedAt: string;
 };
 
@@ -158,6 +170,7 @@ export type ParsedXiaohongshuNpcReaction = {
   comments: Array<Pick<XiaohongshuComment, "authorName" | "text" | "replyTo" | "replyToCommentId">>;
   directMessages: Array<{ name: string; text: string }>;
   followerNames: string[];
+  dossiers: XiaohongshuNpcDossier[];
 };
 
 export type ParsedXiaohongshuCharacterThreadItem = {
@@ -339,6 +352,15 @@ export const DEFAULT_XIAOHONGSHU_NPC_USER_POST_REACTION_PROMPT = [
   "#私信1",
   "[名称]昵称",
   "[正文]私信内容",
+  "",
+  "#户口档案1",
+  "[昵称]上面出现过的某个互动网友昵称（必须与评论/私信/新增关注里的昵称完全一致）",
+  "[姓名]该网友的虚拟真实姓名（中文姓名，像真实姓名，不要网名风格的词）",
+  "[电话]该网友的虚拟手机号（11 位中国大陆手机号，前三位为常见号段如 138/139/150/177/186 等）",
+  "[身份证]该网友的虚拟身份证号（18 位，前 6 位为合理的地区代码，格式如 310115199803124527）",
+  "[挫折]该网友最近遇到的挫折或麻烦（一句口语化的事，10~30字，具体、接地气，如“租房押金被房东拖着不退”“体检出甲状腺结节不敢告诉家里”“面试三面被刷”）",
+  "",
+  "#户口档案2（为另一位互动网友再生成一条；为每位互动网友各生成一条，最多 4 条）",
 ].join("\n");
 
 export const DEFAULT_XIAOHONGSHU_NPC_COMMENT_REPLY_PROMPT = [
@@ -419,6 +441,7 @@ export const DEFAULT_XIAOHONGSHU_SETTINGS: XiaohongshuSettings = {
   npcCommentReplyPrompt: DEFAULT_XIAOHONGSHU_NPC_COMMENT_REPLY_PROMPT,
   npcMoreCommentsPrompt: DEFAULT_XIAOHONGSHU_NPC_MORE_COMMENTS_PROMPT,
   npcDmReplyPrompt: DEFAULT_XIAOHONGSHU_NPC_DM_REPLY_PROMPT,
+  npcDossierEnabled: true,
   participantCharacterIds: [],
   sendToCharacterProbability: 60,
 };

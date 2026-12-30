@@ -6,6 +6,7 @@ import {
   type XiaohongshuAccount,
   type XiaohongshuComment,
   type XiaohongshuNotification,
+  type XiaohongshuNpcDossier,
   type XiaohongshuNote,
   type XiaohongshuSettings,
   type XiaohongshuSocialGraph,
@@ -163,6 +164,7 @@ export function normalizeXiaohongshuSettings(raw: unknown): XiaohongshuSettings 
     npcCommentReplyPrompt: cleanMultiline(record.npcCommentReplyPrompt, 8000) || DEFAULT_XIAOHONGSHU_SETTINGS.npcCommentReplyPrompt,
     npcMoreCommentsPrompt: cleanMultiline(record.npcMoreCommentsPrompt, 8000) || DEFAULT_XIAOHONGSHU_SETTINGS.npcMoreCommentsPrompt,
     npcDmReplyPrompt: cleanMultiline(record.npcDmReplyPrompt, 8000) || DEFAULT_XIAOHONGSHU_SETTINGS.npcDmReplyPrompt,
+    npcDossierEnabled: record.npcDossierEnabled !== false,
     participantCharacterIds: Array.from(new Set(participantCharacterIds)),
     sendToCharacterProbability: Math.max(0, Math.min(100, probability)),
   };
@@ -215,6 +217,42 @@ export function normalizeXiaohongshuSocialGraph(raw: unknown): XiaohongshuSocial
     following: dedupeAccounts(following),
     followers: dedupeAccounts(followers),
   };
+}
+
+export function normalizeXiaohongshuNpcDossier(raw: unknown): XiaohongshuNpcDossier | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const nickname = cleanText(record.nickname ?? record.nickName ?? record.name, 60);
+  const realName = cleanText(record.realName ?? record.real_name ?? record.姓名, 40);
+  const phone = cleanText(record.phone ?? record.phoneNumber ?? record.电话, 24);
+  const idNumber = cleanText(record.idNumber ?? record.id_number ?? record.身份证, 32);
+  const trouble = cleanMultiline(record.trouble ?? record.挫折, 200);
+  if (!nickname) return null;
+  if (!realName && !phone && !idNumber && !trouble) return null;
+  return {
+    id: cleanText(record.id, 160) || makeXiaohongshuNpcId(nickname),
+    nickname,
+    realName,
+    phone,
+    idNumber,
+    trouble,
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
+  };
+}
+
+export function normalizeXiaohongshuNpcDossiers(raw: unknown): XiaohongshuNpcDossier[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const list: XiaohongshuNpcDossier[] = [];
+  for (const item of raw) {
+    const dossier = normalizeXiaohongshuNpcDossier(item);
+    if (!dossier) continue;
+    const key = dossier.nickname.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(dossier);
+  }
+  return list.slice(0, 300);
 }
 
 export function normalizeXiaohongshuComment(raw: unknown, fallbackNoteId = ""): XiaohongshuComment | null {
@@ -334,6 +372,7 @@ export function createDefaultXiaohongshuState(): XiaohongshuState {
     notifications: [],
     userInteractions: normalizeXiaohongshuUserInteractions(null),
     socialGraph: normalizeXiaohongshuSocialGraph(null),
+    npcDossiers: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -373,6 +412,7 @@ export function loadXiaohongshuState(): XiaohongshuState {
       notifications,
       userInteractions,
       socialGraph: normalizeXiaohongshuSocialGraph(parsed.socialGraph ?? parsed.social_graph),
+      npcDossiers: normalizeXiaohongshuNpcDossiers(parsed.npcDossiers ?? parsed.npc_dossiers),
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
     };
   } catch {
@@ -459,4 +499,131 @@ export function makeXiaohongshuNotification(input: Omit<XiaohongshuNotification,
 
 export function addNames(existing: string[], names: string[]): string[] {
   return Array.from(new Set([...names, ...existing].map(name => cleanText(name, 24)).filter(Boolean))).slice(0, 2);
+}
+
+/* ===== 虚拟户口档案（NPC 的隐藏身世，只有用户点开档案才看得到） ===== */
+
+const DOSSIER_SURNAMES = ["王", "李", "张", "刘", "陈", "杨", "赵", "周", "吴", "徐", "孙", "马", "朱", "林", "何", "郭", "罗", "高", "郑", "梁"];
+const DOSSIER_GIVEN_NAMES = ["思远", "雨桐", "嘉言", "子涵", "文婧", "沐阳", "晓雯", "一帆", "语汐", "明轩", "佳怡", "宇辰", "诗雨", "浩然", "梓萱", "泽宇", "静娴", "斯年", "安然", "亦驰"];
+const DOSSIER_PHONE_PREFIXES = ["138", "139", "136", "150", "156", "177", "186", "188", "131", "159"];
+const DOSSIER_ID_REGIONS = ["310115", "110105", "440106", "330106", "510107", "420106", "320583", "370203", "610113", "210203"];
+const DOSSIER_TROUBLES = [
+  "租房押金被房东拖着一直不退，电话也不接了",
+  "体检报告查出甲状腺结节，还没敢告诉家里",
+  "面试到了第三轮被刷下来，简历又得重投一遍",
+  "信用卡账单日快到了，这个月工资还没发",
+  "跟最好的朋友为一件小事吵翻了，谁也没低头",
+  "外卖骑手把汤洒了一车，还扯谎说是自己摔的",
+  "养了三年的猫最近一直不吃饭，医院查不出原因",
+  "爸妈又在催着相亲，刚在电话里吵了一架",
+  "熬夜赶的东西被同事抢了功劳，还挨了领导的骂",
+  "手机掉进水池里报废，里面的照片全没备份",
+  "健身卡办了一年只去了三次，退卡被拒",
+  "考研二战的分数卡在复试线外两分",
+  "被公司的调岗通知打了个措手不及，新岗位完全没接触过",
+  "在群里说错话被同事截图议论，心里一直堵着",
+];
+
+function dossierSeed(nickname: string, salt: string): number {
+  const base = hashString(`${nickname || "小红书用户"}::${salt}`);
+  let seed = 0;
+  for (let i = 0; i < base.length; i += 1) seed = (seed * 33 + base.charCodeAt(i)) >>> 0;
+  return seed;
+}
+
+function dossierPick<T>(list: T[], seed: number): T {
+  return list[seed % list.length];
+}
+
+function dossierIdChecksum(prefix17: string): string {
+  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+  const codes = ["1", "0", "X", "9", "8", "7", "6", "5", "4", "3", "2"];
+  let total = 0;
+  for (let i = 0; i < prefix17.length; i += 1) total += Number(prefix17[i]) * weights[i];
+  return codes[total % 11];
+}
+
+function makeDossierPhone(nickname: string): string {
+  const seed = dossierSeed(nickname, "phone");
+  const prefix = dossierPick(DOSSIER_PHONE_PREFIXES, seed);
+  // 用线性同余反复取位，保证永远是 8 位纯数字（不会出现负号或截断）
+  let state = seed >>> 0;
+  let tail = "";
+  for (let i = 0; i < 8; i += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    tail += String(state % 10);
+  }
+  return `${prefix}${tail}`;
+}
+
+function makeDossierIdNumber(nickname: string): string {
+  const seed = dossierSeed(nickname, "idcard");
+  const region = dossierPick(DOSSIER_ID_REGIONS, seed);
+  const year = 1988 + (seed % 18);
+  const month = 1 + (Math.floor(seed / 13) % 12);
+  const day = 1 + (Math.floor(seed / 29) % 28);
+  const seq = String(100 + (seed % 900)).padStart(3, "0");
+  const prefix17 = `${region}${year}${String(month).padStart(2, "0")}${String(day).padStart(2, "0")}${seq}`;
+  return `${prefix17}${dossierIdChecksum(prefix17)}`;
+}
+
+/** 模型只给出部分字段（或啥都没给）时，用昵称做种子补齐剩余字段——同一昵称永远得到同一套信息。 */
+export function completeXiaohongshuNpcDossier(input: {
+  nickname: string;
+  realName?: string;
+  phone?: string;
+  idNumber?: string;
+  trouble?: string;
+  createdAt?: string;
+}): XiaohongshuNpcDossier {
+  const nickname = cleanText(input.nickname, 60) || "小红书用户";
+  const realName = cleanText(input.realName, 40)
+    || `${dossierPick(DOSSIER_SURNAMES, dossierSeed(nickname, "surname"))}${dossierPick(DOSSIER_GIVEN_NAMES, dossierSeed(nickname, "given"))}`;
+  const phone = cleanText(input.phone, 24) || makeDossierPhone(nickname);
+  const idNumber = cleanText(input.idNumber, 32) || makeDossierIdNumber(nickname);
+  const trouble = cleanMultiline(input.trouble, 200) || dossierPick(DOSSIER_TROUBLES, dossierSeed(nickname, "trouble"));
+  return normalizeXiaohongshuNpcDossier({
+    id: makeXiaohongshuNpcId(nickname),
+    nickname,
+    realName,
+    phone,
+    idNumber,
+    trouble,
+    createdAt: input.createdAt || new Date().toISOString(),
+  }) as XiaohongshuNpcDossier;
+}
+
+/** 以 nickname 为主键合并：已有字段不覆盖，只补空缺。 */
+export function mergeXiaohongshuNpcDossiers(
+  existing: XiaohongshuNpcDossier[],
+  incoming: XiaohongshuNpcDossier[],
+): XiaohongshuNpcDossier[] {
+  const byName = new Map<string, XiaohongshuNpcDossier>();
+  existing.forEach((item) => byName.set(item.nickname.trim().toLowerCase(), item));
+  incoming.forEach((item) => {
+    const key = item.nickname.trim().toLowerCase();
+    if (!key) return;
+    const previous = byName.get(key);
+    if (!previous) {
+      byName.set(key, item);
+      return;
+    }
+    byName.set(key, {
+      ...previous,
+      realName: previous.realName || item.realName,
+      phone: previous.phone || item.phone,
+      idNumber: previous.idNumber || item.idNumber,
+      trouble: previous.trouble || item.trouble,
+    });
+  });
+  return Array.from(byName.values()).slice(-300);
+}
+
+export function findXiaohongshuNpcDossier(
+  dossiers: XiaohongshuNpcDossier[],
+  nickname: string,
+): XiaohongshuNpcDossier | null {
+  const key = cleanText(nickname, 60).toLowerCase();
+  if (!key) return null;
+  return dossiers.find(item => item.nickname.trim().toLowerCase() === key) ?? null;
 }

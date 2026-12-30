@@ -55,11 +55,14 @@ import {
   XiaohongshuGenerationError,
 } from "@/lib/xiaohongshu-engine";
 import {
+  completeXiaohongshuNpcDossier,
   createUserXiaohongshuNote,
+  findXiaohongshuNpcDossier,
   loadXiaohongshuState,
   makeXiaohongshuNpcId,
   makeXiaohongshuComment,
   makeXiaohongshuNotification,
+  mergeXiaohongshuNpcDossiers,
   saveXiaohongshuState,
 } from "@/lib/xiaohongshu-storage";
 import {
@@ -81,6 +84,7 @@ import {
   type XiaohongshuComment,
   type XiaohongshuNote,
   type XiaohongshuNotification,
+  type XiaohongshuNpcDossier,
   type XiaohongshuState,
   type XiaohongshuTabId,
   type XiaohongshuUserPostInput,
@@ -528,6 +532,7 @@ function NoteCard({
   onOpen,
   hideTextImageDescription,
   collapseBilingualTranslation,
+  onOpenDossier,
 }: {
   note: XiaohongshuNote;
   imageMap: Record<string, string>;
@@ -535,6 +540,7 @@ function NoteCard({
   onOpen: () => void;
   hideTextImageDescription?: boolean;
   collapseBilingualTranslation: boolean;
+  onOpenDossier?: () => void;
 }) {
   const variant = getNoteCardVariant(note);
   return (
@@ -562,7 +568,21 @@ function NoteCard({
         </p>
         <div className="cp-xhs-note-foot">
           <div className="cp-xhs-note-author">
-            <XhsAvatar className="cp-xhs-note-author-avatar" src={avatarSrc} name={note.authorName} />
+            {note.source === "npc" && onOpenDossier ? (
+              <button
+                type="button"
+                className="xhs-avatar-dossier-btn"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenDossier();
+                }}
+                aria-label={`查看 ${note.authorName} 的档案`}
+              >
+                <XhsAvatar className="cp-xhs-note-author-avatar" src={avatarSrc} name={note.authorName} />
+              </button>
+            ) : (
+              <XhsAvatar className="cp-xhs-note-author-avatar" src={avatarSrc} name={note.authorName} />
+            )}
             <span>{note.authorName}</span>
           </div>
           <em className={note.liked ? "is-liked" : ""}>
@@ -658,6 +678,7 @@ function CommentList({
   onDeleteComment,
   onVoteComment,
   collapseBilingualTranslation,
+  onOpenDossier,
 }: {
   comments: XiaohongshuComment[];
   getAvatar: (comment: XiaohongshuComment) => string;
@@ -665,6 +686,7 @@ function CommentList({
   onDeleteComment: (comment: XiaohongshuComment) => void;
   onVoteComment: (comment: XiaohongshuComment, vote: "like" | "dislike") => void;
   collapseBilingualTranslation: boolean;
+  onOpenDossier?: (comment: XiaohongshuComment) => void;
 }) {
   if (comments.length === 0) return <div className="cp-xhs-mini-empty">还没有评论</div>;
   const orderedComments = orderCommentsForDisplay(comments);
@@ -678,7 +700,18 @@ function CommentList({
         const depth = parentComment || (!comment.replyToCommentId && comment.replyTo) ? 1 : 0;
         return (
           <div key={comment.id} className={`cp-xhs-comment-card cp-xhs-comment-card--depth-${depth}`}>
-            <XhsAvatar className="cp-xhs-comment-avatar" src={getAvatar(comment)} name={comment.authorName} />
+            {comment.authorType === "npc" && onOpenDossier ? (
+              <button
+                type="button"
+                className="xhs-avatar-dossier-btn"
+                onClick={() => onOpenDossier(comment)}
+                aria-label={`查看 ${comment.authorName} 的档案`}
+              >
+                <XhsAvatar className="cp-xhs-comment-avatar" src={getAvatar(comment)} name={comment.authorName} />
+              </button>
+            ) : (
+              <XhsAvatar className="cp-xhs-comment-avatar" src={getAvatar(comment)} name={comment.authorName} />
+            )}
             <div className="cp-xhs-comment-content">
               <strong>
                 {comment.authorName}
@@ -765,6 +798,7 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
   const [commentEmojiOpen, setCommentEmojiOpen] = useState(false);
   const [commentMentionOpen, setCommentMentionOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PendingDeleteTarget | null>(null);
+  const [dossierTarget, setDossierTarget] = useState<{ nickname: string; avatar: string } | null>(null);
   const [pendingFeedAction, setPendingFeedAction] = useState<PendingFeedAction | null>(null);
   const [profileDraft, setProfileDraft] = useState(state.profile);
   const [settingsDraft, setSettingsDraft] = useState(state.settings);
@@ -973,6 +1007,23 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
     if (character?.avatar) return character.avatar;
     if (actorName === state.profile.nickname || actorName === userIdentity?.name) return userAvatar;
     return pickDefaultAvatar(`notice:${actorName || seed}`);
+  }
+
+  /** 点击网友头像：只有 NPC 才有可看的虚拟户口档案。 */
+  function openNpcDossier(nickname: string, avatar: string) {
+    const name = (nickname || "").trim();
+    if (!name) return;
+    const isCharacter = characters.some(item => item.name === name || resolveCharacterXiaohongshuDisplayName(item) === name);
+    if (isCharacter) return;
+    if (name === state.profile.nickname || name === userIdentity?.name) return;
+    setDossierTarget({ nickname: name, avatar });
+  }
+
+  function resolveDossier(target: { nickname: string } | null): XiaohongshuNpcDossier | null {
+    if (!target) return null;
+    const found = findXiaohongshuNpcDossier(state.npcDossiers, target.nickname);
+    if (found) return found;
+    return completeXiaohongshuNpcDossier({ nickname: target.nickname });
   }
 
   function getNotificationNote(notice: XiaohongshuNotification): XiaohongshuNote | null {
@@ -1661,10 +1712,32 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
       const npcReaction = await generateXiaohongshuNpcReactionForUserPost(userNote, current.settings);
       const npcApplied = applyNpcReaction(userNote, npcReaction);
       const npcFollowerAccounts = npcReaction.followerNames.map(makeNpcAccount);
+      // 为本次互动里出现的网友补全虚拟户口档案（模型没给或给不全时本地补齐）
+      const interactedNames = Array.from(new Set([
+        ...npcReaction.comments.map(comment => comment.authorName),
+        ...npcReaction.directMessages.map(message => message.name),
+        ...npcReaction.followerNames,
+      ].map(name => (name || "").trim()).filter(Boolean)))
+        .filter(name => name !== userNote.authorName && !characters.some(item => item.name === name || resolveCharacterXiaohongshuDisplayName(item) === name));
+      const generatedDossiers = interactedNames.map(nickname => {
+        const parsed = npcReaction.dossiers.find(item => item.nickname.trim().toLowerCase() === nickname.toLowerCase());
+        return completeXiaohongshuNpcDossier({
+          nickname,
+          realName: parsed?.realName,
+          phone: parsed?.phone,
+          idNumber: parsed?.idNumber,
+          trouble: parsed?.trouble,
+        });
+      });
+      const nextDossiers = mergeXiaohongshuNpcDossiers(
+        current.npcDossiers ?? [],
+        [...npcReaction.dossiers, ...generatedDossiers],
+      );
       let nextAfterNpc: XiaohongshuState = {
         ...current,
         notes: current.notes.map(note => note.id === userNote.id ? npcApplied.note : note),
         notifications: [...npcApplied.notifications, ...current.notifications],
+        npcDossiers: nextDossiers,
       };
       nextAfterNpc = addFollowersToState(nextAfterNpc, npcFollowerAccounts, userNote).next;
       current = saveXiaohongshuState(nextAfterNpc);
@@ -2454,6 +2527,7 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
               hideTextImageDescription={options.hideCharacterTextImages && note.source === "character" && note.type === "post"}
               collapseBilingualTranslation={state.settings.collapseBilingualTranslation}
               onOpen={() => openNote(note.id)}
+              onOpenDossier={() => openNpcDossier(note.authorName, getNoteAvatar(note))}
             />
           ))}
         </div>
@@ -2467,6 +2541,7 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
               hideTextImageDescription={options.hideCharacterTextImages && note.source === "character" && note.type === "post"}
               collapseBilingualTranslation={state.settings.collapseBilingualTranslation}
               onOpen={() => openNote(note.id)}
+              onOpenDossier={() => openNpcDossier(note.authorName, getNoteAvatar(note))}
             />
           ))}
         </div>
@@ -2563,11 +2638,18 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
                 <ChevronLeft size={26} strokeWidth={2.4} />
               </button>
               <div className="cp-xhs-thread-title-block">
-                <XhsAvatar
-                  className="cp-xhs-thread-avatar cp-xhs-thread-avatar--header"
-                  src={getNotificationAvatar(selectedDmThread.actorName, selectedDmThread.id)}
-                  name={selectedDmThread.actorName}
-                />
+                <button
+                  type="button"
+                  className="xhs-avatar-dossier-btn"
+                  onClick={() => openNpcDossier(selectedDmThread.actorName, getNotificationAvatar(selectedDmThread.actorName, selectedDmThread.id))}
+                  aria-label={`查看 ${selectedDmThread.actorName} 的档案`}
+                >
+                  <XhsAvatar
+                    className="cp-xhs-thread-avatar cp-xhs-thread-avatar--header"
+                    src={getNotificationAvatar(selectedDmThread.actorName, selectedDmThread.id)}
+                    name={selectedDmThread.actorName}
+                  />
+                </button>
                 <strong>{selectedDmThread.actorName}</strong>
               </div>
               <button type="button" className="cp-xhs-thread-nav-button" aria-label="更多">
@@ -2711,6 +2793,7 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
                       onDeleteComment={requestDeleteComment}
                       onVoteComment={handleVoteComment}
                       collapseBilingualTranslation={state.settings.collapseBilingualTranslation}
+                      onOpenDossier={comment => openNpcDossier(comment.authorName, getCommentAvatar(comment))}
                     />
                     <button
                       type="button"
@@ -2758,7 +2841,18 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
                 <ChevronLeft size={24} strokeWidth={2.1} />
               </button>
               <div className="cp-xhs-detail-author-info">
-                <XhsAvatar className="cp-xhs-detail-avatar" src={getNoteAvatar(selectedNote)} name={selectedNote.authorName} />
+                {selectedNote.source === "npc" ? (
+                  <button
+                    type="button"
+                    className="xhs-avatar-dossier-btn"
+                    onClick={() => openNpcDossier(selectedNote.authorName, getNoteAvatar(selectedNote))}
+                    aria-label={`查看 ${selectedNote.authorName} 的档案`}
+                  >
+                    <XhsAvatar className="cp-xhs-detail-avatar" src={getNoteAvatar(selectedNote)} name={selectedNote.authorName} />
+                  </button>
+                ) : (
+                  <XhsAvatar className="cp-xhs-detail-avatar" src={getNoteAvatar(selectedNote)} name={selectedNote.authorName} />
+                )}
                 <span className="cp-xhs-detail-name">{selectedNote.authorName}</span>
               </div>
               {selectedAuthorAccount ? (
@@ -2826,6 +2920,7 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
                     onDeleteComment={requestDeleteComment}
                     onVoteComment={handleVoteComment}
                     collapseBilingualTranslation={state.settings.collapseBilingualTranslation}
+                    onOpenDossier={comment => openNpcDossier(comment.authorName, getCommentAvatar(comment))}
                   />
                   <button
                     type="button"
@@ -2965,11 +3060,28 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
                 {dmThreads.length === 0 ? <div className="cp-xhs-mini-empty">暂无私信</div> : null}
                 {dmThreads.map((thread, index) => (
                   <button key={thread.id} type="button" className="cp-xhs-thread-card" onClick={() => handleOpenDmThread(thread)}>
-                    <XhsAvatar
-                      className={`cp-xhs-thread-avatar cp-xhs-thread-avatar--tone-${(index % 6) + 1}`}
-                      src={getNotificationAvatar(thread.actorName, thread.id)}
-                      name={thread.actorName}
-                    />
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="xhs-avatar-dossier-btn"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openNpcDossier(thread.actorName, getNotificationAvatar(thread.actorName, thread.id));
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return;
+                        event.stopPropagation();
+                        event.preventDefault();
+                        openNpcDossier(thread.actorName, getNotificationAvatar(thread.actorName, thread.id));
+                      }}
+                      aria-label={`查看 ${thread.actorName} 的档案`}
+                    >
+                      <XhsAvatar
+                        className={`cp-xhs-thread-avatar cp-xhs-thread-avatar--tone-${(index % 6) + 1}`}
+                        src={getNotificationAvatar(thread.actorName, thread.id)}
+                        name={thread.actorName}
+                      />
+                    </span>
                     <div className="cp-xhs-thread-meta">
                       <div className="cp-xhs-thread-text">
                         <span className="cp-xhs-thread-name">{thread.actorName}</span>
@@ -3266,6 +3378,22 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
               </div>
 
               <div className="xhs-profile-edit-field">
+                <span className="xhs-profile-edit-section-title">DOSSIER <em>网友档案</em></span>
+                <div className="xhs-settings-toggle-list">
+                  <div className="xhs-settings-toggle-row">
+                    <div>
+                      <strong>虚拟户口档案</strong>
+                      <span>发帖时为互动网友生成隐藏身世</span>
+                    </div>
+                    <Toggle
+                      checked={settingsDraft.npcDossierEnabled !== false}
+                      onChange={checked => setSettingsDraft(prev => ({ ...prev, npcDossierEnabled: checked }))}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="xhs-profile-edit-field">
                 <span className="xhs-profile-edit-section-title">PARTICIPANTS <em>参与角色</em></span>
                 <div className="xhs-settings-edit-participants">
                   {characters.length === 0 ? (
@@ -3473,6 +3601,54 @@ export function XiaohongshuApp({ onClose, onNotice, visible = true, onIdle, onBu
           </section>
         </div>
       ) : null}
+
+      {dossierTarget ? (() => {
+        const dossier = resolveDossier(dossierTarget);
+        return (
+          <div className="xhs-modal-backdrop" onClick={() => setDossierTarget(null)}>
+            <section className="xhs-dossier-sheet" onClick={event => event.stopPropagation()} role="dialog" aria-modal="true" aria-label="网友档案">
+              <header className="xhs-dossier-header">
+                <strong>网友档案</strong>
+                <button type="button" className="xhs-sheet-close-btn" onClick={() => setDossierTarget(null)} aria-label="关闭">×</button>
+              </header>
+              <div className="xhs-dossier-body">
+                <div className="xhs-dossier-hero">
+                  <XhsAvatar className="xhs-dossier-avatar" src={dossierTarget.avatar} name={dossierTarget.nickname} />
+                  <div>
+                    <h3>{dossierTarget.nickname}</h3>
+                    <span>小红书网友 · 档案仅你可见</span>
+                  </div>
+                </div>
+                {dossier ? (
+                  <div className="xhs-dossier-grid">
+                    <div className="xhs-dossier-row">
+                      <span>姓名</span>
+                      <strong>{dossier.realName || "—"}</strong>
+                    </div>
+                    <div className="xhs-dossier-row">
+                      <span>电话</span>
+                      <strong>{dossier.phone || "—"}</strong>
+                    </div>
+                    <div className="xhs-dossier-row">
+                      <span>身份证号</span>
+                      <strong>{dossier.idNumber || "—"}</strong>
+                    </div>
+                    <div className="xhs-dossier-row xhs-dossier-row--trouble">
+                      <span>近期挫折</span>
+                      <strong>{dossier.trouble || "—"}</strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="cp-xhs-mini-empty">暂无该网友档案</div>
+                )}
+                <p className="xhs-dossier-hint">
+                  这些信息只有你能看到。对方不知道你已经知道——但你在评论或私信里提到这些内容时，TA 会意识到说的是自己。
+                </p>
+              </div>
+            </section>
+          </div>
+        );
+      })() : null}
 
       {pendingFeedAction ? (
         <div className="xhs-modal-backdrop" onClick={() => setPendingFeedAction(null)}>

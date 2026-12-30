@@ -20,6 +20,8 @@ import {
 import type { ApiConfig, PresetConfig, RegexConfig } from "./settings-types";
 import {
   addNames,
+  completeXiaohongshuNpcDossier,
+  findXiaohongshuNpcDossier,
   loadXiaohongshuState,
   makeXiaohongshuNpcId,
   makeXiaohongshuComment,
@@ -43,6 +45,7 @@ import {
   type XiaohongshuComment,
   type XiaohongshuAccount,
   type XiaohongshuNotification,
+  type XiaohongshuNpcDossier,
   type XiaohongshuNote,
   type XiaohongshuNoteType,
   type XiaohongshuSettings,
@@ -513,6 +516,27 @@ export function parseXiaohongshuNpcFeed(raw: string): ParsedXiaohongshuNpcFeed {
   return { homeNotes, videoNotes, nearbyNotes };
 }
 
+/** 解析「#户口档案N」区块：每个互动网友一份隐藏身世。 */
+export function parseXiaohongshuNpcDossiers(raw: string): XiaohongshuNpcDossier[] {
+  const blocks = parseBlocks(raw).filter(block => /户口档案|档案|户口/.test(block.title));
+  const dossiers: XiaohongshuNpcDossier[] = [];
+  for (const block of blocks) {
+    const nickname = cleanText(block.fields["昵称"] ?? block.fields["名称"] ?? block.fields["作者"], 60);
+    if (!nickname) continue;
+    const dossier = completeXiaohongshuNpcDossier({
+      nickname,
+      realName: block.fields["姓名"] ?? block.fields["真名"],
+      phone: block.fields["电话"] ?? block.fields["手机"] ?? block.fields["手机号"],
+      idNumber: block.fields["身份证"] ?? block.fields["身份证号"],
+      trouble: block.fields["挫折"] ?? block.fields["麻烦"] ?? block.fields["近期挫折"],
+    });
+    if (!dossiers.some(item => item.nickname.toLowerCase() === dossier.nickname.toLowerCase())) {
+      dossiers.push(dossier);
+    }
+  }
+  return dossiers.slice(0, 4);
+}
+
 export function parseXiaohongshuNpcReaction(raw: string, noteId: string): ParsedXiaohongshuNpcReaction {
   const blocks = parseBlocks(raw);
   const interaction = blocks.find(block => /用户笔记互动|互动/.test(block.title)) ?? blocks[0];
@@ -546,6 +570,7 @@ export function parseXiaohongshuNpcReaction(raw: string, noteId: string): Parsed
     comments,
     directMessages,
     followerNames,
+    dossiers: parseXiaohongshuNpcDossiers(raw),
   };
 }
 
@@ -1027,6 +1052,49 @@ export function formatXiaohongshuNoteCommentContext(note: XiaohongshuNote): stri
   ].filter(Boolean).join("\n");
 }
 
+/**
+ * 把「点名的网友档案」注入生成上下文：只有用户本人能看到这份档案，
+ * 但被点名的网友本人知道这些就是自己的信息，被提及会有真实反应。
+ */
+export function buildXiaohongshuNpcDossierContext(
+  names: string[],
+  settings?: XiaohongshuSettings,
+): string {
+  if (settings?.npcDossierEnabled === false) return "";
+  const dossiers = loadXiaohongshuState().npcDossiers;
+  const matched: XiaohongshuNpcDossier[] = [];
+  const seen = new Set<string>();
+  for (const rawName of names) {
+    const name = cleanText(rawName, 60);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    // 首页信息流里的网友可能还没落过档案：用同一套确定性规则补齐，
+    // 保证「用户点开看到的信息」与「网友自己知道的信息」永远一致。
+    const dossier = findXiaohongshuNpcDossier(dossiers, name)
+      ?? completeXiaohongshuNpcDossier({ nickname: name });
+    seen.add(name.toLowerCase());
+    matched.push(dossier);
+    if (matched.length >= 6) break;
+  }
+  if (matched.length === 0) return "";
+  const blocks = matched.map((item) => [
+    `[网友]${item.nickname}`,
+    `[姓名]${item.realName || "未知"}`,
+    `[电话]${item.phone || "未知"}`,
+    `[身份证]${item.idNumber || "未知"}`,
+    `[近期挫折]${item.trouble || "未知"}`,
+  ].join("\n"));
+  return [
+    "<xiaohongshu_npc_dossier_context>",
+    "以下是这些网友的真实档案，只有用户能看到，网友本人不会主动说起：",
+    ...blocks,
+    "规则：",
+    "- 如果有人（包括用户）在评论或私信里提到上面某位网友的姓名、电话、身份证号、或近期挫折，且指的就是这位网友本人，这位网友必须意识到「说的是我」，并作出相应的真实反应（承认、警惕、困惑、恼火、委屈、追问对方怎么知道的等，按性格自然表现）。",
+    "- 没有提到相关信息的网友按正常陌生人互动，不要主动泄露自己的档案信息。",
+    "- 不要输出「档案里写着」这类系统说明文字，要像真人被戳到一样说话。",
+    "</xiaohongshu_npc_dossier_context>",
+  ].join("\n");
+}
+
 export function formatXiaohongshuDmContext(input: {
   threadName: string;
   userName: string;
@@ -1139,6 +1207,22 @@ export async function generateXiaohongshuNpcFeed(
   return notes;
 }
 
+function buildNpcDossierPrompt(enabled: boolean | undefined): string {
+  if (enabled === false) return "";
+  return [
+    "<xiaohongshu_npc_dossier>",
+    "除上面的内容外，请为本次互动里出现的每一位网友（评论区作者、私信发送者、新增关注者）各补写一份「户口档案」，写在输出末尾：",
+    "#户口档案1",
+    "[昵称]与上面评论/私信/关注里完全一致的昵称",
+    "[姓名]该网友的虚拟真实姓名（像真实的中文姓名）",
+    "[电话]11 位虚拟手机号",
+    "[身份证]18 位虚拟身份证号",
+    "[挫折]该网友最近遇到的挫折或麻烦（一句口语化的事，10~30字）",
+    "注意：这些信息只有用户能点开看到，网友本人不会主动提起；昵称必须与上面的互动内容完全一致，最多 4 条。",
+    "</xiaohongshu_npc_dossier>",
+  ].join("\n");
+}
+
 export async function generateXiaohongshuNpcReactionForUserPost(
   note: XiaohongshuNote,
   settings: XiaohongshuSettings,
@@ -1156,6 +1240,7 @@ export async function generateXiaohongshuNpcReactionForUserPost(
     "<user_xiaohongshu_post>",
     formatXiaohongshuUserPostContext(note),
     "</user_xiaohongshu_post>",
+    buildNpcDossierPrompt(settings.npcDossierEnabled),
     note.imageAssetId && !note.imageDescription ? "该笔记有真实图片；如果你无法看到图片，请只根据标题、正文、TAG 与已有评论生成互动。" : "",
   ].filter(Boolean).join("\n");
   const imageDataUrl = apiConfig.enableImageRecognition ? await resolveNoteImageDataUrl(note) : null;
@@ -1251,6 +1336,14 @@ export async function generateXiaohongshuNpcReplyToUserComment(
     "<xiaohongshu_comment_context>",
     commentContext,
     "</xiaohongshu_comment_context>",
+    buildXiaohongshuNpcDossierContext(
+      [
+        ...note.comments.map(item => item.authorName),
+        targetComment?.authorName ?? "",
+        userComment.authorName,
+      ],
+      settings,
+    ),
     note.imageAssetId && !note.imageDescription ? "该笔记有真实图片；如果你无法看到图片，请只根据标题、正文、TAG 与评论区上下文生成回复。" : "",
   ].filter(Boolean).join("\n");
   const imageDataUrl = apiConfig.enableImageRecognition ? await resolveNoteImageDataUrl(note) : null;
@@ -1283,6 +1376,7 @@ export async function generateXiaohongshuNpcMoreComments(
     "<xiaohongshu_note_comment_context>",
     commentContext,
     "</xiaohongshu_note_comment_context>",
+    buildXiaohongshuNpcDossierContext(note.comments.map(item => item.authorName), settings),
     note.imageAssetId && !note.imageDescription ? "该笔记有真实图片；如果你无法看到图片，请只根据标题、正文、TAG 与评论区上下文生成更多评论。" : "",
   ].filter(Boolean).join("\n");
   const imageDataUrl = apiConfig.enableImageRecognition ? await resolveNoteImageDataUrl(note) : null;
@@ -1316,7 +1410,8 @@ export async function generateXiaohongshuNpcDmReply(input: {
     "<xiaohongshu_dm_context>",
     formatXiaohongshuDmContext(input),
     "</xiaohongshu_dm_context>",
-  ].join("\n");
+    buildXiaohongshuNpcDossierContext([input.threadName], input.settings),
+  ].filter(Boolean).join("\n");
   const raw = await sendLLMRequest(
     apiConfig,
     null,
